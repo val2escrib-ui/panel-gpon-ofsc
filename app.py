@@ -28,14 +28,14 @@ st.markdown(
     """
     <style>
         .block-container {
-            padding-top: 1.1rem;
+            padding-top: 2.5rem;
             padding-bottom: 1.2rem;
             padding-left: 1.6rem;
             padding-right: 1.6rem;
             max-width: 100%;
         }
         [data-testid="stSidebar"] .block-container {
-            padding-top: 0.9rem;
+            padding-top: 1.4rem;
             padding-bottom: 1rem;
             padding-left: 1rem;
             padding-right: 1rem;
@@ -45,11 +45,13 @@ st.markdown(
             border-right: 1px solid #E5EAF2;
         }
         h1 {
-            font-size: 1.55rem !important;
+            font-size: 2.25rem !important;
             line-height: 1.15 !important;
-            margin-bottom: 0.15rem !important;
+            margin-top: 0.25rem !important;
+            margin-bottom: 0.25rem !important;
             color: #002E8A !important;
-            font-weight: 700 !important;
+            font-weight: 800 !important;
+            letter-spacing: -0.015em;
         }
         h2, h3, .stSubheader {
             color: #002E8A !important;
@@ -57,8 +59,9 @@ st.markdown(
             margin-bottom: 0.35rem !important;
         }
         [data-testid="stCaptionContainer"] p {
-            margin-bottom: 0.35rem !important;
+            margin-bottom: 0.45rem !important;
             color: #5B677A !important;
+            font-size: 0.92rem !important;
         }
         hr {
             margin-top: 0.55rem !important;
@@ -70,16 +73,21 @@ st.markdown(
             border: 1px solid #E2E8F0;
             border-top: 3px solid #FF8A3D;
             border-radius: 8px;
-            padding: 0.45rem 0.7rem;
+            padding: 0.65rem 0.85rem;
         }
         [data-testid="stMetricLabel"] {
-            font-size: 0.76rem !important;
-            color: #475569 !important;
+            font-size: 0.98rem !important;
+            color: #334155 !important;
+            font-weight: 600 !important;
+        }
+        [data-testid="stMetricLabel"] p {
+            font-size: 0.98rem !important;
         }
         [data-testid="stMetricValue"] {
-            font-size: 1.35rem !important;
+            font-size: 2.0rem !important;
+            line-height: 1.15 !important;
             color: #002E8A !important;
-            font-weight: 700 !important;
+            font-weight: 800 !important;
         }
         .stTabs [data-baseweb="tab-list"] {
             gap: 0.4rem;
@@ -87,7 +95,7 @@ st.markdown(
         }
         .stTabs [data-baseweb="tab"] {
             padding: 0.35rem 0.75rem;
-            font-size: 0.88rem;
+            font-size: 0.92rem;
             color: #334155;
         }
         .stTabs [aria-selected="true"] {
