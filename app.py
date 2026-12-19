@@ -570,7 +570,7 @@ if len(df_view) and (chk_tramo_lineal or chk_tramo_calles):
                 puntos_ruta.append({"pos": pos, "color": color})
 
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Órdenes auditadas", len(df_view))
+c1.metric("Planificado", len(df_view))
 c2.metric(f"Sobre {umbral_m} m", int(df_view["alerta_distancia"].sum()) if len(df_view) else 0)
 c3.metric("Distancia máxima (m)", f"{df_view['dist_nap_m'].max():.0f}" if len(df_view) else "0")
 c4.metric("Distancia p90 (m)", f"{np.percentile(df_view['dist_nap_m'], 90):.0f}" if len(df_view) else "0")
