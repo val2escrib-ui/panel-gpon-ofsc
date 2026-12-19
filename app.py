@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -58,12 +59,29 @@ def guardar_cache_disco(cache: dict) -> None:
         pass
 
 
+def normalizar_tramo_red(valor: object) -> str:
+    if valor is None or (isinstance(valor, float) and np.isnan(valor)):
+        return "Sin especificar"
+    txt = re.sub(r"\s+", " ", str(valor).strip()).lower()
+    if not txt:
+        return "Sin especificar"
+    if "vert" in txt:
+        return "Vertical"
+    if "horiz" in txt:
+        return "Horizontal"
+    return str(valor).strip()
+
+
 @st.cache_data(show_spinner=False)
 def cargar_datos(path: Path, mtime: float) -> pd.DataFrame:
     listas = pd.read_excel(path, sheet_name="listas_ruteo", engine="openpyxl")
 
     for col in ("cliente_lat", "cliente_lon", "nap_lat", "nap_lon"):
         listas[col] = pd.to_numeric(listas[col], errors="coerce")
+
+    if "Tramo de red" not in listas.columns:
+        listas["Tramo de red"] = "Sin especificar"
+    listas["tramo_red_tipo"] = listas["Tramo de red"].apply(normalizar_tramo_red)
 
     listas = listas.dropna(subset=["cliente_lat", "cliente_lon", "nap_lat", "nap_lon"]).copy()
     listas["dist_recta_m"] = haversine_metros(
@@ -224,7 +242,7 @@ def calcular_recorridos_rapido(
     paso_m: float = 6.0,
     tolerancia_m: float = 15.0,
     max_workers: int = 8,
-) -> tuple[list[float], list[bool], list[bool], list[str], list[dict], int, int]:
+) -> tuple[list[float], list[bool], list[bool], list[str], list[str], list[dict], int, int]:
     cache_disco = cargar_cache_disco()
     pendientes: list[tuple[str, float, float, float, float]] = []
     claves_fila: list[str] = []
@@ -266,6 +284,7 @@ def calcular_recorridos_rapido(
     es_calle_lista: list[bool] = []
     mismo_lugar_lista: list[bool] = []
     sentidos_lista: list[str] = []
+    tipos_tramo_lista: list[str] = []
     puntos: list[dict] = []
     ok_calles = 0
 
@@ -279,6 +298,7 @@ def calcular_recorridos_rapido(
             es_calle_lista.append(False)
             mismo_lugar_lista.append(True)
             sentidos_lista.append("Mismo lugar")
+            tipos_tramo_lista.append("Mismo lugar")
             continue
 
         mismo_lugar_lista.append(False)
@@ -289,11 +309,13 @@ def calcular_recorridos_rapido(
             dist_uso = float(entry["dist"])
             es_calle = True
             sentido = str(entry.get("sentido") or "Calle")
+            tipo_tramo = "Calle"
             muestra = muestrear_polyline_en_puntos(entry["coords"], paso_m=paso_m)
         else:
             es_calle = False
             dist_uso = recta_m
             sentido = "Recta"
+            tipo_tramo = "Lineal"
             n_pasos = max(2, min(80, int(recta_m // paso_m) + 1))
             ts = np.linspace(0.0, 1.0, n_pasos)
             muestra = [
@@ -304,12 +326,23 @@ def calcular_recorridos_rapido(
         distancias.append(dist_uso)
         es_calle_lista.append(es_calle)
         sentidos_lista.append(sentido)
+        tipos_tramo_lista.append(tipo_tramo)
 
         color = [220, 38, 38, 235] if row.alerta_distancia else [37, 99, 235, 220]
         for pos in muestra:
             puntos.append({"pos": pos, "color": color})
 
-    return distancias, es_calle_lista, mismo_lugar_lista, sentidos_lista, puntos, ok_calles, len(df_coords)
+    return (
+        distancias,
+        es_calle_lista,
+        mismo_lugar_lista,
+        sentidos_lista,
+        tipos_tramo_lista,
+        puntos,
+        ok_calles,
+        len(df_coords),
+    )
+
 
 def ejecutar_script_ofsc(script_path: Path, etiqueta: str) -> bool:
     with st.spinner(f"Ejecutando {etiqueta}..."):
@@ -326,6 +359,7 @@ def ejecutar_script_ofsc(script_path: Path, etiqueta: str) -> bool:
     st.error(f"Falló {etiqueta}.")
     st.code(proc.stderr or proc.stdout)
     return False
+
 
 st.title("Panel de control de distancia CTO – Cliente")
 st.caption("Instalación-Hogar-Fibra · WINET · BMP/HOME")
@@ -366,6 +400,16 @@ with st.sidebar:
     distritos = sorted(df_listas["Distrito"].dropna().astype(str).unique())
     sel_distrito = st.multiselect("Distrito", distritos, default=[])
 
+    opciones_tramo_red = ["Vertical", "Horizontal"]
+    extras_tramo_red = sorted(
+        x for x in df_listas["tramo_red_tipo"].unique() if x not in opciones_tramo_red
+    )
+    tramos_red_disp = opciones_tramo_red + extras_tramo_red
+    sel_tramo_red = st.multiselect("Tramo de red", tramos_red_disp, default=tramos_red_disp)
+
+    tipos_tramo_disp = ["Calle", "Lineal", "Mismo lugar"]
+    sel_tipo_tramo = st.multiselect("Tipo de tramo", tipos_tramo_disp, default=tipos_tramo_disp)
+
     solo_alertas = st.checkbox("Solo órdenes sobre el umbral", value=False)
     usar_calles = True
     ambos_sentidos = True
@@ -377,6 +421,7 @@ with st.sidebar:
 df_view = df_listas[
     df_listas["contrata"].isin(sel_contrata)
     & df_listas["Estado de actividad"].astype(str).isin(sel_estado)
+    & df_listas["tramo_red_tipo"].isin(sel_tramo_red)
 ].copy()
 
 if sel_distrito:
@@ -385,39 +430,63 @@ if sel_distrito:
 df_view["alerta_distancia"] = df_view["dist_recta_m"] > umbral_m
 
 if len(df_view):
-    dist_calc, es_calle_calc, mismo_lugar_calc, sentidos_calc, puntos_ruta, ok_calles, total_tramos = (
-        calcular_recorridos_rapido(
-            df_view[["cliente_lat", "cliente_lon", "nap_lat", "nap_lon", "dist_recta_m", "alerta_distancia"]],
-            usar_calles=usar_calles,
-            ambos_sentidos=ambos_sentidos,
-            paso_m=6.0,
-            tolerancia_m=15.0,
-        )
+    (
+        dist_calc,
+        es_calle_calc,
+        mismo_lugar_calc,
+        sentidos_calc,
+        tipos_tramo_calc,
+        puntos_ruta,
+        ok_calles,
+        total_tramos,
+    ) = calcular_recorridos_rapido(
+        df_view[["cliente_lat", "cliente_lon", "nap_lat", "nap_lon", "dist_recta_m", "alerta_distancia"]],
+        usar_calles=usar_calles,
+        ambos_sentidos=ambos_sentidos,
+        paso_m=6.0,
+        tolerancia_m=15.0,
     )
     df_view["dist_nap_m"] = dist_calc
     df_view["ruta_por_calle"] = es_calle_calc
     df_view["mismo_lugar"] = mismo_lugar_calc
     df_view["sentido_optimo"] = sentidos_calc
+    df_view["tipo_tramo"] = tipos_tramo_calc
 else:
     puntos_ruta, ok_calles, total_tramos = [], 0, 0
 
 df_view["alerta_distancia"] = df_view["dist_nap_m"] > umbral_m
+if sel_tipo_tramo:
+    df_view = df_view[df_view["tipo_tramo"].isin(sel_tipo_tramo)].copy()
+else:
+    df_view = df_view.iloc[0:0].copy()
+
 if solo_alertas:
     df_view = df_view[df_view["alerta_distancia"]]
-    if len(df_view):
-        dist_calc, es_calle_calc, mismo_lugar_calc, sentidos_calc, puntos_ruta, ok_calles, total_tramos = (
-            calcular_recorridos_rapido(
-                df_view[["cliente_lat", "cliente_lon", "nap_lat", "nap_lon", "dist_recta_m", "alerta_distancia"]],
-                usar_calles=usar_calles,
-                ambos_sentidos=ambos_sentidos,
-                paso_m=6.0,
-                tolerancia_m=15.0,
-            )
-        )
-        df_view["dist_nap_m"] = dist_calc
-        df_view["ruta_por_calle"] = es_calle_calc
-        df_view["mismo_lugar"] = mismo_lugar_calc
-        df_view["sentido_optimo"] = sentidos_calc
+
+# Reconstruir puntos de ruta acordes exactamente a df_view final
+puntos_ruta = []
+if len(df_view):
+    cache_disco = cargar_cache_disco()
+    for row in df_view.itertuples():
+        if row.mismo_lugar:
+            continue
+        clave = f"bi:{row.nap_lat:.5f},{row.nap_lon:.5f}->{row.cliente_lat:.5f},{row.cliente_lon:.5f}"
+        entry = cache_disco.get(clave)
+        color = [220, 38, 38, 235] if row.alerta_distancia else [37, 99, 235, 220]
+        if row.tipo_tramo == "Calle" and entry and entry.get("ok") and entry.get("coords"):
+            muestra = muestrear_polyline_en_puntos(entry["coords"], paso_m=6.0)
+        else:
+            n_pasos = max(2, min(80, int(row.dist_recta_m // 6.0) + 1))
+            ts = np.linspace(0.0, 1.0, n_pasos)
+            muestra = [
+                [
+                    float(row.nap_lon + (row.cliente_lon - row.nap_lon) * t),
+                    float(row.nap_lat + (row.cliente_lat - row.nap_lat) * t),
+                ]
+                for t in ts
+            ]
+        for pos in muestra:
+            puntos_ruta.append({"pos": pos, "color": color})
 
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Órdenes auditadas", len(df_view))
@@ -562,6 +631,7 @@ with tab_mapa:
                 st.caption(
                     f"Acercado a OT **{fila_activa['Orden de trabajo']}** · "
                     f"Recurso: **{fila_activa['Recurso']}** · "
+                    f"Tramo: **{fila_activa['tramo_red_tipo']}** · "
                     f"Distancia ({fila_activa['sentido_optimo']}): **{fila_activa['dist_nap_m']} m**"
                 )
             else:
@@ -587,6 +657,7 @@ with tab_mapa:
                     "html": (
                         "<b>OT:</b> {Orden de trabajo}<br/>"
                         "<b>Recurso:</b> {Recurso}<br/>"
+                        "<b>Tramo de red:</b> {tramo_red_tipo}<br/>"
                         "<b>Estado:</b> {Estado de actividad}<br/>"
                         "<b>Distancia recorrido:</b> {dist_nap_m} m"
                     ),
@@ -607,6 +678,9 @@ with tab_tabla:
         "Orden de trabajo",
         "contrata",
         "Recurso",
+        "Tramo de red",
+        "tramo_red_tipo",
+        "tipo_tramo",
         "Estado de actividad",
         "Intervalo de tiempo",
         "Zona de trabajo",
