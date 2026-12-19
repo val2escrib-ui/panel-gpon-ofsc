@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.env
+osrm_cache.json
+historico/
+NAZCA_HOGAR_actual.xlsx
+.streamlit/secrets.toml
