@@ -474,7 +474,7 @@ with st.sidebar:
     distritos = sorted(df_listas["Distrito"].dropna().astype(str).unique())
     sel_distrito = st.multiselect("Distrito", distritos, default=[])
 
-    sel_tramo_red = st.multiselect("Tramo de red", OPCIONES_TRAMO_RED, default=OPCIONES_TRAMO_RED)
+    sel_tramo_red = st.multiselect("Tramo de red", OPCIONES_TRAMO_RED, default=["Horizontal"])
 
     st.divider()
 
