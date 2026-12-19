@@ -24,6 +24,107 @@ LIMPIAR_FILE = BASE_DIR / "limpiar_ofsc.py"
 
 OPCIONES_TRAMO_RED = ["Vertical", "Horizontal"]
 
+st.markdown(
+    """
+    <style>
+        .block-container {
+            padding-top: 1.1rem;
+            padding-bottom: 1.2rem;
+            padding-left: 1.6rem;
+            padding-right: 1.6rem;
+            max-width: 100%;
+        }
+        [data-testid="stSidebar"] .block-container {
+            padding-top: 0.9rem;
+            padding-bottom: 1rem;
+            padding-left: 1rem;
+            padding-right: 1rem;
+        }
+        [data-testid="stSidebar"] {
+            background-color: #FFFFFF;
+            border-right: 1px solid #E5EAF2;
+        }
+        h1 {
+            font-size: 1.55rem !important;
+            line-height: 1.15 !important;
+            margin-bottom: 0.15rem !important;
+            color: #002E8A !important;
+            font-weight: 700 !important;
+        }
+        h2, h3, .stSubheader {
+            color: #002E8A !important;
+            margin-top: 0.45rem !important;
+            margin-bottom: 0.35rem !important;
+        }
+        [data-testid="stCaptionContainer"] p {
+            margin-bottom: 0.35rem !important;
+            color: #5B677A !important;
+        }
+        hr {
+            margin-top: 0.55rem !important;
+            margin-bottom: 0.55rem !important;
+            border-color: #FFE3CF !important;
+        }
+        [data-testid="stMetric"] {
+            background-color: #FFFFFF;
+            border: 1px solid #E2E8F0;
+            border-top: 3px solid #FF8A3D;
+            border-radius: 8px;
+            padding: 0.45rem 0.7rem;
+        }
+        [data-testid="stMetricLabel"] {
+            font-size: 0.76rem !important;
+            color: #475569 !important;
+        }
+        [data-testid="stMetricValue"] {
+            font-size: 1.35rem !important;
+            color: #002E8A !important;
+            font-weight: 700 !important;
+        }
+        .stTabs [data-baseweb="tab-list"] {
+            gap: 0.4rem;
+            margin-bottom: 0.35rem;
+        }
+        .stTabs [data-baseweb="tab"] {
+            padding: 0.35rem 0.75rem;
+            font-size: 0.88rem;
+            color: #334155;
+        }
+        .stTabs [aria-selected="true"] {
+            color: #002E8A !important;
+            border-bottom-color: #FF8A3D !important;
+            font-weight: 600;
+        }
+        [data-baseweb="tag"] {
+            background-color: #FFF4EC !important;
+            color: #002E8A !important;
+            border: 1px solid #FFB98A !important;
+        }
+        .stButton > button, .stDownloadButton > button {
+            border-radius: 7px;
+            border: 1px solid #93B4E8;
+            background-color: #F3F7FD;
+            color: #002E8A;
+            padding: 0.32rem 0.7rem;
+            font-weight: 600;
+        }
+        .stButton > button:hover, .stDownloadButton > button:hover {
+            border-color: #FF8A3D;
+            background-color: #FFF4EC;
+            color: #002E8A;
+        }
+        div[data-testid="stVerticalBlock"] > div:has(div[data-testid="stCheckbox"]) {
+            margin-bottom: -0.35rem;
+        }
+        [data-testid="stDataFrame"] {
+            border: 1px solid #E2E8F0;
+            border-radius: 8px;
+        }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 
 def haversine_metros(lat1: pd.Series, lon1: pd.Series, lat2: pd.Series, lon2: pd.Series) -> pd.Series:
     r = 6371000.0
@@ -327,7 +428,7 @@ st.title("Panel de control de distancia CTO – Cliente")
 st.caption("Instalación-Hogar-Fibra · WINET · BMP/HOME")
 
 with st.sidebar:
-    st.header("Filtros")
+    st.markdown("### Filtros")
 
     refrescar = False
     if EXPORTAR_FILE.exists() and LIMPIAR_FILE.exists():
@@ -375,7 +476,7 @@ with st.sidebar:
 
     st.divider()
 
-    if OSRM_CACHE_FILE.exists() and st.button("Limpiar caché local de rutas"):
+    if OSRM_CACHE_FILE.exists() and st.button("Limpiar caché local de rutas", use_container_width=True):
         OSRM_CACHE_FILE.unlink(missing_ok=True)
         st.rerun()
 
@@ -428,7 +529,7 @@ if len(df_view) and (chk_tramo_lineal or chk_tramo_calles):
     for row in df_view.itertuples():
         if row.mismo_lugar:
             continue
-        color = [220, 38, 38, 235] if row.alerta_distancia else [37, 99, 235, 220]
+        color = [255, 138, 61, 235] if row.alerta_distancia else [0, 46, 138, 225]
         if chk_tramo_lineal:
             n_pasos = max(2, min(80, int(row.dist_recta_m // 6.0) + 1))
             ts = np.linspace(0.0, 1.0, n_pasos)
@@ -482,8 +583,8 @@ with tab_resumen:
             )
             .sort_values("alertas", ascending=False)
         )
-        st.subheader("Por contrata")
-        st.dataframe(res_contrata, width="stretch", hide_index=True)
+        st.markdown("**Por contrata**")
+        st.dataframe(res_contrata, width="stretch", hide_index=True, height=130)
 
         res_distrito = (
             df_view.groupby(["Distrito", "contrata"], as_index=False)
@@ -495,19 +596,19 @@ with tab_resumen:
             .sort_values("alertas", ascending=False)
             .head(25)
         )
-        st.subheader("Top 25 distritos con alertas")
-        st.dataframe(res_distrito, width="stretch", hide_index=True)
+        st.markdown("**Top 25 distritos con alertas**")
+        st.dataframe(res_distrito, width="stretch", hide_index=True, height=340)
     else:
         st.info("No hay registros con los filtros seleccionados.")
 
 with tab_mapa:
     if len(df_view):
-        col_tabla, col_mapa = st.columns([1.25, 2.25], gap="medium")
+        col_tabla, col_mapa = st.columns([1.2, 2.3], gap="small")
 
         df_mapa_base = df_view.reset_index(drop=True).copy()
 
         with col_tabla:
-            st.subheader("Órdenes de instalación")
+            st.markdown("**Órdenes de instalación**")
 
             b1, b2 = st.columns(2)
             buscar_ot = b1.text_input("Buscar OT", key="buscar_ot_mapa").strip()
@@ -534,7 +635,7 @@ with tab_mapa:
                 df_sorted_click[cols_click],
                 width="stretch",
                 hide_index=True,
-                height=460,
+                height=440,
                 on_select="rerun",
                 selection_mode="single-row",
                 key="tabla_ordenes_mapa",
@@ -568,7 +669,7 @@ with tab_mapa:
                 "PathLayer",
                 data=aros_cliente,
                 get_path="path",
-                get_color=[17, 24, 39, 245],
+                get_color=[0, 46, 138, 245],
                 width_min_pixels=2,
                 pickable=False,
             )
@@ -577,7 +678,7 @@ with tab_mapa:
                 "PolygonLayer",
                 data=casas_cliente,
                 get_polygon="polygon",
-                get_fill_color=[17, 24, 39, 245],
+                get_fill_color=[0, 46, 138, 245],
                 stroked=False,
                 pickable=False,
             )
@@ -586,7 +687,7 @@ with tab_mapa:
                 "ScatterplotLayer",
                 data=df_mapa_base,
                 get_position=["nap_lon", "nap_lat"],
-                get_fill_color=[217, 119, 6, 240],
+                get_fill_color=[255, 138, 61, 245],
                 get_radius=12,
                 radius_min_pixels=5,
                 radius_max_pixels=9,
@@ -633,13 +734,13 @@ with tab_mapa:
                         "<b>Estado:</b> {Estado de actividad}<br/>"
                         "<b>Distancia recorrido:</b> {dist_nap_m} m"
                     ),
-                    "style": {"backgroundColor": "#111827", "color": "white", "fontSize": "12px"},
+                    "style": {"backgroundColor": "#002E8A", "color": "white", "fontSize": "12px"},
                 },
             )
-            st.pydeck_chart(deck, width="stretch", key="mapa_gpon_principal")
+            st.pydeck_chart(deck, width="stretch", height=480, key="mapa_gpon_principal")
             estado_vial = f"Calles resueltas: {ok_calles}/{total_tramos}" if chk_tramo_calles else "Modo línea recta"
             st.caption(
-                f"Casa: Cliente | Punto ámbar: CTO | Línea roja: sobre umbral · Línea azul: dentro de umbral · {estado_vial}."
+                f"Casa: Cliente (azul) | Punto: CTO (naranja claro) | Alerta: naranja claro · Dentro: azul Entel · {estado_vial}."
             )
     else:
         st.info("Sin puntos para mostrar en el mapa.")
@@ -668,7 +769,7 @@ with tab_tabla:
         "nap_lon",
     ]
     df_sorted = df_view[cols_mostrar].sort_values("dist_nap_m", ascending=False)
-    st.dataframe(df_sorted, width="stretch", hide_index=True)
+    st.dataframe(df_sorted, width="stretch", hide_index=True, height=460)
 
     csv_bytes = df_sorted.to_csv(index=False).encode("utf-8-sig")
     st.download_button(
