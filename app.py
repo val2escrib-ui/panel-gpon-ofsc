@@ -591,8 +591,10 @@ with tab_resumen:
             )
             .sort_values("alertas", ascending=False)
         )
-        st.markdown("**Por contrata**")
-        st.dataframe(res_contrata, width="stretch", hide_index=True, height=130)
+
+        st.markdown("**Por partner**")
+        alto_contrata = 38 + 35 * len(res_contrata)
+        st.dataframe(res_contrata, width="stretch", hide_index=True, height=alto_contrata)
 
         res_distrito = (
             df_view.groupby(["Distrito", "contrata"], as_index=False)
