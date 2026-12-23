@@ -3,6 +3,7 @@ from html import escape
 import os
 import time
 import re
+import unicodedata
 import subprocess
 import sys
 from pathlib import Path
@@ -22,6 +23,7 @@ st.set_page_config(
 BASE_DIR = Path(__file__).resolve().parent
 LIMPIO_FILE = BASE_DIR / "OFSC_limpio_nap_cliente.xlsx"
 ZONAS_FILE = BASE_DIR / "BASE DE ZONAS_DISTRITOS.xlsx"
+SUPERVISORES_FILE = BASE_DIR / "Lista_ET_S.xlsx"
 PIPELINE_FILE = BASE_DIR / "pipeline_ofsc.py"
 OSRM_CACHE_FILE = BASE_DIR / "osrm_peatonal_cache.json"
 # Para producción, configurar OSRM_ROUTE_URL con un motor de ruteo autorizado.
@@ -277,6 +279,50 @@ def cargar_datos(path: Path, mtime: float, zonas_path: Path, zonas_mtime: float)
     ).round(1)
     listas["dist_nap_m"] = listas["dist_recta_m"]
     return listas
+
+
+def normalizar_clave(valor: object) -> str:
+    """Normalizar nombres OFSC sin recurrir a coincidencias parciales."""
+    if pd.isna(valor):
+        return ""
+    txt = unicodedata.normalize("NFKD", str(valor))
+    txt = "".join(c for c in txt if not unicodedata.combining(c))
+    return re.sub(r"[\s_]+", " ", txt).strip().casefold()
+
+
+@st.cache_data(show_spinner=False)
+def cargar_supervisores(path: Path, mtime_ns: int) -> tuple[dict[str, str], int]:
+    """Leer las hojas con Recurso y Supervisor; no duplicar órdenes ni asignar conflictos."""
+    hojas_validas = []
+    with pd.ExcelFile(path, engine="openpyxl") as excel:
+        for hoja in excel.sheet_names:
+            encabezados = excel.parse(hoja, nrows=0).columns
+            columnas = {normalizar_clave(col): col for col in encabezados}
+            if {"recurso", "supervisor"}.issubset(columnas):
+                tabla = excel.parse(hoja, usecols=[columnas["recurso"], columnas["supervisor"]])
+                hojas_validas.append(tabla.rename(columns={
+                    columnas["recurso"]: "Recurso",
+                    columnas["supervisor"]: "Supervisor",
+                }))
+
+    if not hojas_validas:
+        raise ValueError('No se encontraron las columnas Recurso y Supervisor en Lista_ET_S.xlsx.')
+
+    lista_et = pd.concat(hojas_validas, ignore_index=True)
+    lista_et["_recurso"] = lista_et["Recurso"].map(normalizar_clave)
+    lista_et["_supervisor"] = lista_et["Supervisor"].map(normalizar_clave)
+    lista_et = lista_et.loc[(lista_et["_recurso"] != "") & (lista_et["_supervisor"] != "")]
+
+    directorio = {}
+    conflictos = 0
+    for recurso, grupo in lista_et.groupby("_recurso", sort=False):
+        unicos = grupo.drop_duplicates("_supervisor")
+        if len(unicos) > 1:
+            directorio[recurso] = "Conflicto de supervisor"
+            conflictos += 1
+        else:
+            directorio[recurso] = str(unicos["Supervisor"].iloc[0]).strip()
+    return directorio, conflictos
 
 
 def extraer_partner(recurso: str) -> str:
@@ -692,6 +738,27 @@ with st.sidebar:
     zonas_mtime = ZONAS_FILE.stat().st_mtime if ZONAS_FILE.exists() else 0.0
     df_listas = cargar_datos(LIMPIO_FILE, limpio_stats.st_mtime, ZONAS_FILE, zonas_mtime)
     df_listas["partner"] = df_listas["Recurso"].apply(extraer_partner)
+
+    # Asociación por nombre completo de Recurso, sin eliminar órdenes sin coincidencia.
+    df_listas["Supervisor"] = "Sin supervisor"
+    if not SUPERVISORES_FILE.exists():
+        st.warning(f"No se encontró {SUPERVISORES_FILE.name}. Se mostrarán las órdenes sin supervisor.")
+    else:
+        try:
+            directorio_sup, conflictos_sup = cargar_supervisores(
+                SUPERVISORES_FILE, SUPERVISORES_FILE.stat().st_mtime_ns
+            )
+            df_listas["Supervisor"] = (
+                df_listas["Recurso"].map(normalizar_clave).map(directorio_sup)
+                .fillna("Sin supervisor")
+            )
+            sin_sup = int((df_listas["Supervisor"] == "Sin supervisor").sum())
+            if sin_sup:
+                st.warning(f"{sin_sup} órdenes de la base cargada sin supervisor asociado.")
+            if conflictos_sup:
+                st.warning(f"{conflictos_sup} recursos con supervisores distintos en {SUPERVISORES_FILE.name}. Revisa la lista.")
+        except Exception as exc:
+            st.warning(f"No se pudo leer {SUPERVISORES_FILE.name}: {exc}")
     df_listas["Estado de actividad"] = (
         df_listas["Estado de actividad"].astype("string").str.strip()
         .fillna("Sin dato").replace("", "Sin dato")
@@ -982,7 +1049,7 @@ if vista_sel == "Distribución de órdenes":
                 df_tramo.assign(
                     metraje_m=lambda x: x["_dist_tramo"].round(1),
                     alerta=lambda x: np.where(x["_dist_tramo"] > umbral_m, "Sí", "No"),
-                )[["Orden de trabajo", "Recurso", "Distrito", "franja_horaria", "metraje_m", "alerta"]]
+                )[["Orden de trabajo", "Recurso", "Supervisor", "Distrito", "franja_horaria", "metraje_m", "alerta"]]
                 .sort_values("metraje_m", ascending=False)
                 .rename(columns={"franja_horaria": "Franja horaria"})
             )
@@ -1026,7 +1093,7 @@ if vista_sel == "Distribución de órdenes":
                 df_umbral_export.assign(
                     metraje_m=df_umbral_export["dist_nap_m"],
                     alerta="Sí",
-                )[["Orden de trabajo", "Recurso", "Distrito", "franja_horaria", "metraje_m", "alerta"]]
+                )[["Orden de trabajo", "Recurso", "Supervisor", "Distrito", "franja_horaria", "metraje_m", "alerta"]]
                 .rename(columns={"franja_horaria": "Franja horaria"})
             )
 
@@ -1136,7 +1203,7 @@ if vista_sel == "Distribución de órdenes":
                     ]
                     .sort_values("_dist_z", ascending=False)
                     .assign(metraje_m=lambda x: x["_dist_z"].round(1))
-                    [["Orden de trabajo", "Recurso", "Distrito", "franja_horaria", "metraje_m"]]
+                    [["Orden de trabajo", "Recurso", "Supervisor", "Distrito", "franja_horaria", "metraje_m"]]
                     .rename(columns={
                         "franja_horaria": "Franja horaria",
                         "metraje_m": "Metraje (m)",
@@ -1176,7 +1243,7 @@ elif vista_sel == "Resumen por partner/distrito":
                     .assign(
                         metraje_m=lambda d: d["dist_nap_m"].round(1),
                         alerta=lambda d: np.where(d["alerta_distancia"], "Sí", "No"),
-                    )[["Orden de trabajo", "Recurso", "Distrito", "metraje_m", "alerta"]]
+                    )[["Orden de trabajo", "Recurso", "Supervisor", "Distrito", "metraje_m", "alerta"]]
                     .sort_values("metraje_m", ascending=False)
                 )
                 alto_ord = 38 + 35 * len(df_ordenes_bucket)
@@ -1233,7 +1300,7 @@ elif vista_sel == "Mapa Cliente vs CTO":
                     df_filtrado_mapa["Recurso"].astype(str).str.upper().str.contains(buscar_recurso, na=False)
                 ]
 
-            cols_click = ["Orden de trabajo", "Recurso", "Estado de actividad", "dist_nap_m"]
+            cols_click = ["Orden de trabajo", "Recurso", "Supervisor", "Estado de actividad", "dist_nap_m"]
             df_sorted_click = (
                 df_filtrado_mapa[cols_click]
                 .sort_values("dist_nap_m", ascending=False)
@@ -1350,6 +1417,7 @@ elif vista_sel == "Mapa Cliente vs CTO":
                     st.caption(
                         f"Acercado a OT **{fila_activa['Orden de trabajo']}** · "
                         f"Recurso: **{fila_activa['Recurso']}** · "
+                        f"Supervisor: **{fila_activa['Supervisor']}** · "
                         f"Tramo: **{fila_activa['tramo_red_tipo']}** · "
                         f"Distancia ({fila_activa['sentido_optimo']}): **{fila_activa['dist_nap_m']} m**"
                     )
@@ -1378,6 +1446,7 @@ elif vista_sel == "Mapa Cliente vs CTO":
                         "html": (
                             "<b>OT:</b> {Orden de trabajo}<br/>"
                             "<b>Recurso:</b> {Recurso}<br/>"
+                            "<b>Supervisor:</b> {Supervisor}<br/>"
                             "<b>Tramo de red:</b> {tramo_red_tipo}<br/>"
                             "<b>Distrito:</b> {Distrito} ({Bucket})<br/>"
                             "<b>Estado:</b> {Estado de actividad}<br/>"
