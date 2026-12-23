@@ -1,5 +1,6 @@
 import os
 import re
+import unicodedata
 import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -38,16 +39,48 @@ ESTADOS_PERMITIDOS = {
     "no realizado",
     "finalizada",
     "iniciada",
-    "iniciadas",
+    "en ruta",
     "pendiente",
 }
 
 LAT_RE = re.compile(r"<\s*lat\s*>\s*([+-]?\d+(?:[.,]\d+)?)\s*<\s*/\s*lat\s*>", re.IGNORECASE)
 LON_RE = re.compile(r"<\s*lon\s*>\s*([+-]?\d+(?:[.,]\d+)?)\s*<\s*/\s*lon\s*>", re.IGNORECASE)
 
+MINUSCULAS_CONECTOR = {"de", "del", "la", "las", "el", "los", "y"}
+
 
 def _norm_key(name: str) -> str:
     return re.sub(r"\s+", " ", str(name).strip().lower())
+
+
+def normalizar_distrito(valor: object) -> str:
+    """Deja el distrito limpio sin paréntesis tipo (Lima), tildes ni espacios extra."""
+    if valor is None or (isinstance(valor, float) and np.isnan(valor)):
+        return ""
+    s = str(valor).strip()
+    if not s:
+        return ""
+
+    # Quita sufijos entre paréntesis, ej. "San Luis (Lima)" -> "San Luis"
+    s = re.sub(r"\s*\([^)]*\)", " ", s)
+    # Quita tildes manteniendo caracteres base
+    s = unicodedata.normalize("NFKD", s)
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    # Limpia puntuación sobrante y colapsa espacios
+    s = re.sub(r"[-–—/]+", " ", s)
+    s = re.sub(r"\s+", " ", s).strip().lower()
+
+    if not s:
+        return ""
+
+    palabras = s.split(" ")
+    resultado = []
+    for i, palabra in enumerate(palabras):
+        if i > 0 and palabra in MINUSCULAS_CONECTOR:
+            resultado.append(palabra)
+        else:
+            resultado.append(palabra.capitalize())
+    return " ".join(resultado)
 
 
 def leer_excel_robusto(path: Path) -> pd.DataFrame:
@@ -161,12 +194,13 @@ def limpiar_ofsc() -> None:
         "Propietario de Red",
         "Recurso",
         "Estado de actividad",
-        "Distrito",
         "Zona de trabajo",
         "Orden de trabajo",
         "Tramo de red",
     ]:
         df[c] = df[c].fillna("").astype(str).str.strip()
+
+    df["Distrito"] = df["Distrito"].apply(normalizar_distrito)
 
     mask_tipo = df["Tipo de actividad"].str.lower() == "instalación-hogar-fibra"
     mask_prop = df["Propietario de Red"].str.upper() == "WINET"
