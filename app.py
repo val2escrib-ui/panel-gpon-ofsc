@@ -1,4 +1,5 @@
 import json
+from html import escape
 import os
 import time
 import re
@@ -132,8 +133,11 @@ st.markdown(
             background-color: #FFF4EC;
             color: #002E8A;
         }
-        div[data-testid="stVerticalBlock"] > div:has(div[data-testid="stCheckbox"]) {
-            margin-bottom: -0.35rem;
+        .stButton > button[kind="primary"],
+        .stButton > button[data-testid="stBaseButton-primary"] {
+            background-color: #002E8A !important;
+            border-color: #002E8A !important;
+            color: #FFFFFF !important;
         }
         [data-testid="stDataFrame"] {
             border: 1px solid #E2E8F0;
@@ -232,6 +236,15 @@ def normalizar_distrito(valor: object) -> str:
 @st.cache_data(show_spinner=False)
 def cargar_datos(path: Path, mtime: float, zonas_path: Path, zonas_mtime: float) -> pd.DataFrame:
     listas = pd.read_excel(path, sheet_name="listas_ruteo", engine="openpyxl")
+
+    # Franja horaria: conservar los intervalos de OFSC y las órdenes sin dato.
+    listas["franja_horaria"] = (
+        listas.get("Intervalo de tiempo", pd.Series(pd.NA, index=listas.index))
+        .astype("string")
+        .str.strip()
+        .fillna("Sin dato")
+        .replace("", "Sin dato")
+    )
 
     for col in ("cliente_lat", "cliente_lon", "nap_lat", "nap_lon"):
         listas[col] = pd.to_numeric(listas[col], errors="coerce")
@@ -570,57 +583,78 @@ def _filtro_popover(
     opciones: list[str],
     key_prefix: str,
     default: list[str] | None = None,
+    altura_lista: int = 180,
 ) -> list[str]:
-    """Selección múltiple compacta: el botón muestra solo el nombre del filtro."""
+    """Conservar selección fuera del ciclo de vida de los widgets de Streamlit."""
     opciones = list(dict.fromkeys(opciones))
-    key_all = f"filtro_{key_prefix}_all"
-    key_prev = f"filtro_{key_prefix}_opciones_previas"
-    keys = {op: f"filtro_{key_prefix}_op_{op}" for op in opciones}
-    anteriores = st.session_state.get(key_prev)
-    if anteriores is None:
-        iniciales = set(opciones if default is None else default)
-        todos_antes = default is None
+    estado = st.session_state.setdefault("filtros_guardados_v3", {})
+    previo = estado.get(key_prefix)
+    iniciales = set(opciones if default is None else default)
+
+    if previo is None:
+        seleccion = iniciales
     else:
-        iniciales = set()
-        todos_antes = (
-            all(st.session_state.get(f"filtro_{key_prefix}_op_{op}", False)
-                for op in anteriores)
-            if anteriores else default is None
-        )
+        seleccion_previa = set(previo["seleccion"])
+        opciones_previas = set(previo["opciones"])
+        seleccion = seleccion_previa.intersection(opciones)
+        nuevas = set(opciones) - opciones_previas
+        if opciones_previas and seleccion_previa == opciones_previas:
+            seleccion.update(nuevas)
+        else:
+            seleccion.update(nuevas.intersection(iniciales))
 
+    def _guardar_seleccion(valores: set[str]) -> None:
+        st.session_state["filtros_guardados_v3"][key_prefix] = {
+            "opciones": opciones.copy(),
+            "seleccion": [op for op in opciones if op in valores],
+        }
+
+    _guardar_seleccion(seleccion)
+
+    key_all = f"filtro_v3_{key_prefix}_all"
+    keys = {op: f"filtro_v3_{key_prefix}_op_{op}" for op in opciones}
+
+    # Las claves de los checkboxes pueden desaparecer al cargar otra base.
+    # Restaurarlas desde el estado persistente antes de crear los widgets.
     for op, key in keys.items():
-        if anteriores is None:
-            st.session_state[key] = op in iniciales
-        elif op not in anteriores or key not in st.session_state:
-            st.session_state[key] = todos_antes or (default is not None and op in default)
-
-    st.session_state[key_prev] = opciones
+        st.session_state[key] = op in seleccion
+    st.session_state[key_all] = bool(opciones) and all(
+        op in seleccion for op in opciones
+    )
 
     def _toggle_all() -> None:
-        for key in keys.values():
-            st.session_state[key] = st.session_state[key_all]
+        _guardar_seleccion(set(opciones) if st.session_state[key_all] else set())
 
-    # Sincronizar antes de crear el widget. Streamlit no permite modificar
-    # su estado directamente después de que se ha renderizado en esa ejecución.
-    st.session_state[key_all] = bool(opciones) and all(
-        st.session_state[key] for key in keys.values()
-    )
+    def _toggle_opcion(op: str) -> None:
+        valores = set(st.session_state["filtros_guardados_v3"][key_prefix]["seleccion"])
+        if st.session_state[keys[op]]:
+            valores.add(op)
+        else:
+            valores.discard(op)
+        _guardar_seleccion(valores)
+
+    def _mostrar_opciones() -> None:
+        for op, key in keys.items():
+            st.checkbox(
+                op if op.strip() else "Sin dato",
+                key=key,
+                on_change=_toggle_opcion,
+                args=(op,),
+            )
 
     with st.popover(label, use_container_width=True):
         if not opciones:
             st.caption("Sin opciones disponibles")
         else:
             st.checkbox("Seleccionar todo", key=key_all, on_change=_toggle_all)
-            st.divider()
-            if len(opciones) > 8:
-                with st.container(height=280, border=False):
-                    for op, key in keys.items():
-                        st.checkbox(op if op.strip() else "Sin dato", key=key)
+            if len(opciones) > 5:
+                with st.container(height=altura_lista, border=False):
+                    _mostrar_opciones()
             else:
-                for op, key in keys.items():
-                    st.checkbox(op if op.strip() else "Sin dato", key=key)
+                _mostrar_opciones()
 
-    return [op for op, key in keys.items() if st.session_state[key]]
+    return st.session_state["filtros_guardados_v3"][key_prefix]["seleccion"]
+
 
 with st.sidebar:
     st.markdown("### Filtros")
@@ -638,15 +672,30 @@ with st.sidebar:
             refrescar = ejecutar_script_ofsc(PIPELINE_FILE, "pipeline OFSC")
 
     if refrescar:
+        # Una nueva descarga debe comenzar con los filtros predeterminados.
+        st.session_state.pop("filtros_base_v3", None)
         st.rerun()
 
     if not LIMPIO_FILE.exists():
         st.warning(f"No se encontró `{LIMPIO_FILE.name}`. Ejecuta primero `limpiar_ofsc.py`.")
         st.stop()
 
+    # Restablecer una sola vez por nueva sesión o archivo OFSC actualizado.
+    # No restablecer al cambiar un filtro, umbral o vista.
+    limpio_stats = LIMPIO_FILE.stat()
+    version_base = (4, str(LIMPIO_FILE), limpio_stats.st_mtime_ns, limpio_stats.st_size)
+    if st.session_state.get("filtros_base_v3") != version_base:
+        st.session_state["filtros_base_v3"] = version_base
+        st.session_state["filtros_guardados_v3"] = {}
+        st.session_state["solo_alertas_v3"] = False
+
     zonas_mtime = ZONAS_FILE.stat().st_mtime if ZONAS_FILE.exists() else 0.0
-    df_listas = cargar_datos(LIMPIO_FILE, LIMPIO_FILE.stat().st_mtime, ZONAS_FILE, zonas_mtime)
+    df_listas = cargar_datos(LIMPIO_FILE, limpio_stats.st_mtime, ZONAS_FILE, zonas_mtime)
     df_listas["partner"] = df_listas["Recurso"].apply(extraer_partner)
+    df_listas["Estado de actividad"] = (
+        df_listas["Estado de actividad"].astype("string").str.strip()
+        .fillna("Sin dato").replace("", "Sin dato")
+    )
 
     if "umbral_m" not in st.session_state:
         st.session_state["umbral_m"] = 100
@@ -666,7 +715,7 @@ with st.sidebar:
         key="umbral_slider",
         on_change=_sync_umbral_slider,
     )
-    solo_alertas = st.checkbox("Solo órdenes sobre el umbral", value=False)
+    solo_alertas = st.checkbox("Solo órdenes sobre el umbral", key="solo_alertas_v3")
 
     st.divider()
 
@@ -674,13 +723,24 @@ with st.sidebar:
     sel_partner = _filtro_popover("Partner", partners, "partner")
 
     estados = sorted(df_listas["Estado de actividad"].dropna().astype(str).unique())
-    sel_estado = _filtro_popover("Estado de actividad", estados, "estado")
+    estados_por_defecto = [
+        estado for estado in estados
+        if estado.casefold() in {"pendiente", "en ruta"}
+    ]
+    sel_estado = _filtro_popover(
+        "Estado de actividad", estados, "estado", default=estados_por_defecto
+    )
 
-    buckets = sorted(df_listas["Bucket"].dropna().astype(str).unique())
-    sel_bucket = _filtro_popover("Bucket", buckets, "bucket")
+    if "Intervalo de tiempo" not in df_listas.columns:
+        st.warning('No se encontró "Intervalo de tiempo" en la hoja listas_ruteo.')
+
+    franjas = sorted(df_listas["franja_horaria"].unique())
+    sel_franja = _filtro_popover("Franja horaria", franjas, "franja_horaria")
 
     distritos = sorted(df_listas["Distrito"].dropna().astype(str).unique())
-    sel_distrito = _filtro_popover("Distrito", distritos, "distrito")
+    sel_distrito = _filtro_popover(
+        "Distrito", distritos, "distrito", altura_lista=150
+    )
 
     sel_tramo_red = _filtro_popover(
         "Tramo de red", OPCIONES_TRAMO_RED, "tramo_red", default=["Horizontal"]
@@ -705,8 +765,8 @@ tramos_activos = sel_tramo_red if sel_tramo_red else []
 df_view = df_listas[
     df_listas["partner"].isin(sel_partner)
     & df_listas["Estado de actividad"].astype(str).isin(sel_estado)
+    & df_listas["franja_horaria"].isin(sel_franja)
     & df_listas["tramo_red_tipo"].isin(tramos_activos)
-    & df_listas["Bucket"].astype(str).isin(sel_bucket)
     & df_listas["Distrito"].astype(str).isin(sel_distrito)
 ].copy()
 
@@ -760,7 +820,7 @@ if len(df_view) and (chk_tramo_lineal or chk_tramo_calles):
     for row in df_view.itertuples():
         if row.mismo_lugar:
             continue
-        color = [255, 138, 61, 235] if row.alerta_distancia else [0, 46, 138, 225]
+        color = [74, 247, 7, 255] if row.alerta_distancia else [0, 46, 138, 225]
         if chk_tramo_lineal:
             n_pasos = max(2, min(80, int(row.dist_recta_m // 6.0) + 1))
             ts = np.linspace(0.0, 1.0, n_pasos)
@@ -807,8 +867,8 @@ st.divider()
 df_dist_base = df_listas[
     df_listas["partner"].isin(sel_partner)
     & df_listas["Estado de actividad"].astype(str).isin(sel_estado)
+    & df_listas["franja_horaria"].isin(sel_franja)
     & df_listas["tramo_red_tipo"].isin(tramos_activos)
-    & df_listas["Bucket"].astype(str).isin(sel_bucket)
     & df_listas["Distrito"].astype(str).isin(sel_distrito)
 ].copy()
 
@@ -881,26 +941,39 @@ if vista_sel == "Distribución de órdenes":
         )
 
         opciones_tramo = [
-            f"Cercana ({n_cercana})",
-            f"Intermedia ({n_inter})",
-            f"Lejana ({n_lejana})",
-            f"Crítica ({n_crit})",
+            ("Cercana", n_cercana),
+            ("Intermedia", n_inter),
+            ("Lejana", n_lejana),
+            ("Crítica", n_crit),
         ]
-        tramo_sel = st.radio(
-            "Ver órdenes por tramo",
-            opciones_tramo,
-            horizontal=True,
-            index=None,
-            key="tramo_dist_sel",
-        )
+        clave_tramo = "tramo_dist_activo"
+        if clave_tramo not in st.session_state:
+            st.session_state[clave_tramo] = None
+
+        def _alternar_tramo(nombre: str) -> None:
+            actual = st.session_state[clave_tramo]
+            st.session_state[clave_tramo] = None if actual == nombre else nombre
+
+        for columna, (nombre, cantidad) in zip(st.columns(4), opciones_tramo):
+            with columna:
+                st.button(
+                    f"{nombre} ({cantidad})",
+                    key=f"boton_tramo_dist_{nombre}",
+                    type="primary" if st.session_state[clave_tramo] == nombre else "secondary",
+                    use_container_width=True,
+                    on_click=_alternar_tramo,
+                    args=(nombre,),
+                )
+
+        tramo_sel = st.session_state[clave_tramo]
 
         if tramo_sel is not None:
             df_tramo = df_dist_base.assign(_dist_tramo=d)
-            if tramo_sel.startswith("Cercana"):
+            if tramo_sel == "Cercana":
                 df_tramo = df_tramo[df_tramo["_dist_tramo"] <= 60]
-            elif tramo_sel.startswith("Intermedia"):
+            elif tramo_sel == "Intermedia":
                 df_tramo = df_tramo[(df_tramo["_dist_tramo"] > 60) & (df_tramo["_dist_tramo"] <= 100)]
-            elif tramo_sel.startswith("Lejana"):
+            elif tramo_sel == "Lejana":
                 df_tramo = df_tramo[(df_tramo["_dist_tramo"] > 100) & (df_tramo["_dist_tramo"] <= 200)]
             else:
                 df_tramo = df_tramo[df_tramo["_dist_tramo"] > 200]
@@ -909,8 +982,9 @@ if vista_sel == "Distribución de órdenes":
                 df_tramo.assign(
                     metraje_m=lambda x: x["_dist_tramo"].round(1),
                     alerta=lambda x: np.where(x["_dist_tramo"] > umbral_m, "Sí", "No"),
-                )[["Orden de trabajo", "Recurso", "Distrito", "Bucket", "metraje_m", "alerta"]]
+                )[["Orden de trabajo", "Recurso", "Distrito", "franja_horaria", "metraje_m", "alerta"]]
                 .sort_values("metraje_m", ascending=False)
+                .rename(columns={"franja_horaria": "Franja horaria"})
             )
             st.dataframe(
                 df_tramo_view,
@@ -919,106 +993,166 @@ if vista_sel == "Distribución de órdenes":
                 height=min(38 + 35 * len(df_tramo_view), 320),
             )
 
-        def _sync_umbral_num() -> None:
-            val = int(st.session_state["umbral_num"])
-            val_slider = max(50, min(1500, val))
-            st.session_state["umbral_m"] = val
-            st.session_state["umbral_slider"] = val_slider
-
-        if "umbral_num" not in st.session_state:
-            st.session_state["umbral_num"] = int(st.session_state["umbral_m"])
-
-        col_lbl, col_inp = st.columns([1.4, 1], vertical_alignment="center")
-        with col_lbl:
-            st.markdown("**Ver órdenes por umbral**")
-        with col_inp:
-            umbral_box = st.number_input(
-                "Umbral (m)",
-                min_value=0,
-                max_value=5000,
-                step=25,
-                key="umbral_num",
-                label_visibility="collapsed",
-                on_change=_sync_umbral_num,
-            )
-
-        mask_umbral = d > umbral_box
-        df_umbral_export = df_dist_base.loc[mask_umbral].assign(
-            dist_nap_m=d.loc[mask_umbral].round(1),
-            alerta_distancia=True,
-        ).sort_values("dist_nap_m", ascending=False)
-
-        df_umbral_view = df_umbral_export.assign(
-            metraje_m=df_umbral_export["dist_nap_m"],
-            alerta="Sí",
-        )[["Orden de trabajo", "Recurso", "Distrito", "Bucket", "metraje_m", "alerta"]]
-
-        if len(df_umbral_view):
-            st.dataframe(
-                df_umbral_view,
-                width="stretch",
-                hide_index=True,
-                height=min(38 + 35 * len(df_umbral_view), 340),
-            )
-            csv_bytes = df_umbral_export.to_csv(index=False).encode("utf-8-sig")
-            st.download_button(
-                "Descargar base filtrada (CSV)",
-                data=csv_bytes,
-                file_name="base_filtrada_umbral.csv",
-                mime="text/csv",
-            )
         else:
-            st.caption(f"No hay órdenes por encima de {umbral_box} m.")
+            def _sync_umbral_num() -> None:
+                val = int(st.session_state["umbral_num"])
+                st.session_state["umbral_m"] = val
+                st.session_state["umbral_slider"] = val
 
+            if st.session_state.get("umbral_num") != int(umbral_m):
+                st.session_state["umbral_num"] = int(umbral_m)
+
+            col_lbl, col_inp = st.columns([1.4, 1], vertical_alignment="center")
+            with col_lbl:
+                st.markdown("**Ver órdenes por umbral**")
+            with col_inp:
+                umbral_box = st.number_input(
+                    "Umbral (m)",
+                    min_value=50,
+                    max_value=1500,
+                    step=25,
+                    key="umbral_num",
+                    label_visibility="collapsed",
+                    on_change=_sync_umbral_num,
+                )
+
+            mask_umbral = d > umbral_box
+            df_umbral_export = df_dist_base.loc[mask_umbral].assign(
+                dist_nap_m=d.loc[mask_umbral].round(1),
+                alerta_distancia=True,
+            ).sort_values("dist_nap_m", ascending=False)
+
+            df_umbral_view = (
+                df_umbral_export.assign(
+                    metraje_m=df_umbral_export["dist_nap_m"],
+                    alerta="Sí",
+                )[["Orden de trabajo", "Recurso", "Distrito", "franja_horaria", "metraje_m", "alerta"]]
+                .rename(columns={"franja_horaria": "Franja horaria"})
+            )
+
+            if len(df_umbral_view):
+                st.dataframe(
+                    df_umbral_view,
+                    width="stretch",
+                    hide_index=True,
+                    height=min(38 + 35 * len(df_umbral_view), 340),
+                )
+                csv_bytes = df_umbral_export.to_csv(index=False).encode("utf-8-sig")
+                st.download_button(
+                    "Descargar base filtrada (CSV)",
+                    data=csv_bytes,
+                    file_name="base_filtrada_umbral.csv",
+                    mime="text/csv",
+                )
+            else:
+                st.caption(f"No hay órdenes por encima de {umbral_box} m.")
+
+        # Resumen de exposición por zona: usa el umbral global también cuando
+        # está abierto el detalle de un tramo y el control numérico está oculto.
         df_zonas_calc = df_dist_base.assign(
             _dist_z=d,
-            _alerta_z=d > umbral_box,
-            _cercana=(d <= 60).astype(int),
-            _inter=((d > 60) & (d <= 100)).astype(int),
-            _lejana=((d > 100) & (d <= 200)).astype(int),
-            _crit=(d > 200).astype(int),
+            _alerta_z=d > umbral_m,
         )
         res_zonas = (
             df_zonas_calc.groupby("Zona operativa", as_index=False)
             .agg(
-                ordenes=("Orden de trabajo", "count"),
+                ordenes=("_dist_z", "size"),
                 alertas=("_alerta_z", "sum"),
-                cercana=("_cercana", "sum"),
-                inter=("_inter", "sum"),
-                lejana=("_lejana", "sum"),
-                crit=("_crit", "sum"),
-                p90_m=("_dist_z", lambda s: float(np.percentile(s, 90))),
+                max_m=("_dist_z", "max"),
             )
-            .sort_values(["alertas", "ordenes"], ascending=[False, False])
+            .assign(pct_alertas=lambda x: 100.0 * x["alertas"] / x["ordenes"])
+            .sort_values(["alertas", "pct_alertas", "ordenes"], ascending=False)
         )
 
-        max_ord_zona = max(int(res_zonas["ordenes"].max()), 1)
+        # Si empatan en alertas, priorizar el distrito con la mayor distancia.
+        distritos_alerta = (
+            df_zonas_calc.loc[df_zonas_calc["_alerta_z"]]
+            .assign(Distrito=lambda x: x["Distrito"].fillna("").replace("", "Sin distrito"))
+            .groupby(["Zona operativa", "Distrito"], as_index=False)
+            .agg(alertas=("_alerta_z", "size"), max_m=("_dist_z", "max"))
+            .sort_values(["alertas", "max_m", "Distrito"], ascending=[False, False, True])
+            .drop_duplicates("Zona operativa")
+            .set_index("Zona operativa")
+        )
+
         filas_html = []
-        for row in res_zonas.itertuples():
-            n_ord = int(row.ordenes)
-            n_ale = int(row.alertas)
-            pct_ale = (n_ale / n_ord * 100.0) if n_ord else 0.0
-            ancho_total = (n_ord / max_ord_zona) * 100.0
-            w_c = (row.cercana / n_ord * 100.0) if n_ord else 0.0
-            w_i = (row.inter / n_ord * 100.0) if n_ord else 0.0
-            w_l = (row.lejana / n_ord * 100.0) if n_ord else 0.0
-            w_r = (row.crit / n_ord * 100.0) if n_ord else 0.0
-            badge_bg = "#FDECEC" if n_ale else "#EAF7EE"
-            badge_fg = "#B42318" if n_ale else "#15803D"
+        estilos_td = "padding:12px 10px;border-bottom:1px solid #E2E8F0;vertical-align:middle;"
+        for row in res_zonas.itertuples(index=False, name=None):
+            zona, ordenes, alertas, max_m, pct_alertas = row
+            n_ord, n_ale = int(ordenes), int(alertas)
+            pct_ale = float(pct_alertas)
+            color_alerta = "#B42318" if n_ale else "#15803D"
+            fondo_alerta = "#FDECEC" if n_ale else "#EAF7EE"
+            if zona in distritos_alerta.index:
+                distrito = distritos_alerta.loc[zona]
+                foco = (
+                    f"<strong style='color:#002E8A;'>{escape(str(distrito['Distrito']))}</strong>"
+                    f"<div style='color:#64748B;font-size:0.78rem;margin-top:3px;'>"
+                    f"{int(distrito['alertas'])} de {n_ale} alertas de la zona</div>"
+                )
+            else:
+                foco = "<span style='color:#64748B;'>—</span>"
+            max_exceso = max(0.0, float(max_m) - umbral_m)
+            exceso_txt = f"+{max_exceso:.1f} m" if n_ale else "—"
+            barra = (
+                f"<div style='height:6px;background:#E2E8F0;border-radius:5px;overflow:hidden;margin-top:6px;'>"
+                f"<div style='width:{pct_ale:.2f}%;height:100%;background:{color_alerta};'></div></div>"
+            )
             filas_html.append(
-                f"<tr><td style='padding:10px 12px;font-weight:700;color:#0F172A;border-bottom:1px solid #EEF2F7;white-space:nowrap;'>{row._1}</td>"
-                f"<td style='padding:10px 12px;text-align:right;font-weight:700;color:#002E8A;border-bottom:1px solid #EEF2F7;'>{n_ord}</td>"
-                f"<td style='padding:10px 12px;text-align:right;border-bottom:1px solid #EEF2F7;'><span style='display:inline-block;padding:2px 8px;border-radius:999px;background:{badge_bg};color:{badge_fg};font-size:0.8rem;font-weight:700;'>{n_ale} ({pct_ale:.1f}%)</span></td>"
-                f"<td style='padding:10px 12px;text-align:right;color:#334155;border-bottom:1px solid #EEF2F7;'>{row.p90_m:.0f} m</td>"
-                f"<td style='padding:10px 12px;width:36%;border-bottom:1px solid #EEF2F7;'><div style='width:{ancho_total:.1f}%;min-width:18px;height:16px;display:flex;border-radius:4px;overflow:hidden;background:#F1F5F9;'><div style='width:{w_c:.1f}%;background:#1E9E4A;'></div><div style='width:{w_i:.1f}%;background:#F2B705;'></div><div style='width:{w_l:.1f}%;background:#F27405;'></div><div style='width:{w_r:.1f}%;background:#D62839;'></div></div></td></tr>"
+                f"<tr><td style='{estilos_td}font-weight:750;color:#002E8A;'>{escape(str(zona))}</td>"
+                f"<td style='{estilos_td}text-align:right;font-weight:750;color:#002E8A;'>{n_ord}</td>"
+                f"<td style='{estilos_td}min-width:140px;'>"
+                f"<span style='display:inline-block;padding:3px 8px;border-radius:6px;background:{fondo_alerta};"
+                f"color:{color_alerta};font-weight:700;white-space:nowrap;'>{n_ale} ({pct_ale:.1f}%)</span>{barra}</td>"
+                f"<td style='{estilos_td}min-width:140px;'>{foco}</td>"
+                f"<td style='{estilos_td}text-align:right;color:{color_alerta};font-weight:700;white-space:nowrap;'>{exceso_txt}</td></tr>"
             )
 
         tabla_zonas_html = (
-            f"<div style='background:#fff;border:1px solid #DCE6F5;border-radius:12px;padding:14px 18px;margin-top:14px;margin-bottom:12px;'>"
-            f"<div style='display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px;'><span style='font-size:1.08rem;font-weight:800;color:#002E8A;'>Órdenes por zona operativa</span><span style='font-size:0.8rem;color:#64748B;'></span></div>"
-            f"<div style='overflow-x:auto;'><table style='width:100%;border-collapse:collapse;font-size:0.9rem;'><thead><tr style='border-bottom:2px solid #E2E8F0;color:#475569;font-size:0.82rem;text-transform:uppercase;'><th style='padding:8px 12px;text-align:left;'>Zona operativa</th><th style='padding:8px 12px;text-align:right;'>Órdenes</th><th style='padding:8px 12px;text-align:right;'>Alertas</th><th style='padding:8px 12px;text-align:right;'>P90</th><th style='padding:8px 12px;text-align:left;'>Distribución</th></tr></thead><tbody>{''.join(filas_html)}</tbody></table></div></div>"
+            "<div style='background:#fff;padding:4px 2px 8px;'>"
+            "<div style='display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:10px;'>"
+            "<span style='font-size:1.15rem;font-weight:800;color:#002E8A;'>Órdenes por zona operativa</span>"
+            f"<span style='color:#475569;font-size:0.85rem;'>Umbral: {umbral_m} m</span></div>"
+            "<div style='overflow-x:auto;'><table style='width:100%;border-collapse:collapse;font-size:0.9rem;'>"
+            "<thead><tr style='border-bottom:2px solid #DCE6F5;color:#475569;font-size:0.8rem;'>"
+            "<th style='padding:10px;text-align:left;'>Zona operativa</th>"
+            "<th style='padding:10px;text-align:right;'>Órdenes</th>"
+            f"<th style='padding:10px;text-align:left;'>Alertas &gt;{umbral_m} m</th>"
+            "<th style='padding:10px;text-align:left;'>Distrito con más alertas</th>"
+            "<th style='padding:10px;text-align:right;'>Mayor exceso</th>"
+            f"</tr></thead><tbody>{''.join(filas_html)}</tbody></table></div></div>"
         )
-        st.markdown(tabla_zonas_html, unsafe_allow_html=True)
+
+        with st.container(border=True):
+            st.markdown(tabla_zonas_html, unsafe_allow_html=True)
+
+            # Cada desplegable muestra únicamente las órdenes que exceden el
+            # umbral vigente, usando la misma base que el resumen por zona.
+            for zona in res_zonas["Zona operativa"]:
+                df_alertas_zona = (
+                    df_zonas_calc.loc[
+                        (df_zonas_calc["Zona operativa"] == zona)
+                        & df_zonas_calc["_alerta_z"]
+                    ]
+                    .sort_values("_dist_z", ascending=False)
+                    .assign(metraje_m=lambda x: x["_dist_z"].round(1))
+                    [["Orden de trabajo", "Recurso", "Distrito", "franja_horaria", "metraje_m"]]
+                    .rename(columns={
+                        "franja_horaria": "Franja horaria",
+                        "metraje_m": "Metraje (m)",
+                    })
+                )
+
+                if not df_alertas_zona.empty:
+                    cantidad_alertas = len(df_alertas_zona)
+                    etiqueta_alertas = "alerta" if cantidad_alertas == 1 else "alertas"
+                    with st.expander(f"{zona} · {cantidad_alertas} {etiqueta_alertas} (>{umbral_m} m)", expanded=False):
+                        st.dataframe(
+                            df_alertas_zona,
+                            width="stretch",
+                            hide_index=True,
+                            height=min(38 + 35 * len(df_alertas_zona), 340),
+                        )
     else:
         st.info("No hay registros con los filtros seleccionados.")
 
@@ -1060,6 +1194,17 @@ elif vista_sel == "Mapa Cliente vs CTO":
         col_tabla, col_mapa = st.columns([1.2, 2.3], gap="small")
 
         df_mapa_base = df_view.reset_index(drop=True).copy()
+        dist_m = pd.to_numeric(df_mapa_base["dist_nap_m"], errors="coerce").fillna(0.0)
+
+        masks_tramo = {
+            "Cercana": dist_m <= 60,
+            "Intermedia": (dist_m > 60) & (dist_m <= 100),
+            "Lejana": (dist_m > 100) & (dist_m <= 200),
+            "Crítica": dist_m > 200,
+        }
+        opciones_tramo_mapa = ["Todos"] + [
+            f"{nombre} ({int(mascara.sum())})" for nombre, mascara in masks_tramo.items()
+        ]
 
         with col_tabla:
             st.markdown("**Órdenes de instalación**")
@@ -1068,7 +1213,17 @@ elif vista_sel == "Mapa Cliente vs CTO":
             buscar_ot = b1.text_input("Buscar OT", key="buscar_ot_mapa").strip()
             buscar_recurso = b2.text_input("Buscar recurso", key="buscar_recurso_mapa").strip().upper()
 
+            tramo_mapa_sel = st.selectbox(
+                "Tramo de distancia",
+                opciones_tramo_mapa,
+                index=0,
+                key="filtro_tramo_mapa",
+            )
+
             df_filtrado_mapa = df_mapa_base.copy()
+            if tramo_mapa_sel != "Todos":
+                nombre_tramo = tramo_mapa_sel.split(" (")[0]
+                df_filtrado_mapa = df_filtrado_mapa[masks_tramo[nombre_tramo]]
             if buscar_ot:
                 df_filtrado_mapa = df_filtrado_mapa[
                     df_filtrado_mapa["Orden de trabajo"].astype(str).str.contains(buscar_ot, case=False, na=False)
@@ -1089,7 +1244,7 @@ elif vista_sel == "Mapa Cliente vs CTO":
                 df_sorted_click[cols_click],
                 width="stretch",
                 hide_index=True,
-                height=440,
+                height=410,
                 on_select="rerun",
                 selection_mode="single-row",
                 key="tabla_ordenes_mapa",
@@ -1102,100 +1257,138 @@ elif vista_sel == "Mapa Cliente vs CTO":
                 fila_activa = df_mapa_base.loc[idx_real]
 
         with col_mapa:
-            df_capa_ref = df_filtrado_mapa if len(df_filtrado_mapa) else df_mapa_base
+            df_capa_ref = fila_activa.to_frame().T if fila_activa is not None else df_filtrado_mapa
 
-            aros_cliente, casas_cliente = construir_casitas_geom(
-                df_mapa_base[["cliente_lat", "cliente_lon", "alerta_distancia"]]
-            )
+            if len(df_capa_ref):
+                cache_mapa = cache_disco or cargar_cache_disco()
+                puntos_mapa: list[dict] = []
+                if chk_tramo_lineal or chk_tramo_calles:
+                    for row in df_capa_ref.itertuples():
+                        if getattr(row, "mismo_lugar", float(row.dist_recta_m) <= 15.0):
+                            continue
+                        color = [74, 247, 7, 255] if row.alerta_distancia else [0, 46, 138, 225]
+                        if chk_tramo_lineal:
+                            n_pasos = max(2, min(80, int(float(row.dist_recta_m) // 6.0) + 1))
+                            ts = np.linspace(0.0, 1.0, n_pasos)
+                            for t in ts:
+                                puntos_mapa.append({
+                                    "pos": [
+                                        float(row.nap_lon + (row.cliente_lon - row.nap_lon) * t),
+                                        float(row.nap_lat + (row.cliente_lat - row.nap_lat) * t),
+                                    ],
+                                    "color": color,
+                                })
+                        if chk_tramo_calles:
+                            clave = f"bi:{row.nap_lat:.5f},{row.nap_lon:.5f}->{row.cliente_lat:.5f},{row.cliente_lon:.5f}"
+                            entry = cache_mapa.get(clave)
+                            if entry and entry.get("ok") and entry.get("coords"):
+                                muestra = muestrear_polyline_en_puntos(entry["coords"], paso_m=6.0)
+                            else:
+                                n_pasos = max(2, min(80, int(float(row.dist_recta_m) // 6.0) + 1))
+                                ts = np.linspace(0.0, 1.0, n_pasos)
+                                muestra = [
+                                    [
+                                        float(row.nap_lon + (row.cliente_lon - row.nap_lon) * t),
+                                        float(row.nap_lat + (row.cliente_lat - row.nap_lat) * t),
+                                    ]
+                                    for t in ts
+                                ]
+                            for pos in muestra:
+                                puntos_mapa.append({"pos": pos, "color": color})
 
-            capa_puntitos = pdk.Layer(
-                "ScatterplotLayer",
-                data=puntos_ruta,
-                get_position="pos",
-                get_fill_color="color",
-                get_radius=2.2,
-                radius_min_pixels=2,
-                radius_max_pixels=4,
-                pickable=False,
-            )
-
-            capa_aro_cliente = pdk.Layer(
-                "PathLayer",
-                data=aros_cliente,
-                get_path="path",
-                get_color=[0, 46, 138, 245],
-                width_min_pixels=2,
-                pickable=False,
-            )
-
-            capa_casitas = pdk.Layer(
-                "PolygonLayer",
-                data=casas_cliente,
-                get_polygon="polygon",
-                get_fill_color=[0, 46, 138, 245],
-                stroked=False,
-                pickable=False,
-            )
-
-            capa_naps = pdk.Layer(
-                "ScatterplotLayer",
-                data=df_mapa_base,
-                get_position=["nap_lon", "nap_lat"],
-                get_fill_color=[255, 138, 61, 245],
-                get_radius=12,
-                radius_min_pixels=5,
-                radius_max_pixels=9,
-                stroked=True,
-                get_line_color=[255, 255, 255, 255],
-                line_width_min_pixels=1,
-                pickable=True,
-            )
-
-            if fila_activa is not None:
-                lat_centro = (float(fila_activa["cliente_lat"]) + float(fila_activa["nap_lat"])) / 2.0
-                lon_centro = (float(fila_activa["cliente_lon"]) + float(fila_activa["nap_lon"])) / 2.0
-                zoom_actual = 17.2
-                st.caption(
-                    f"Acercado a OT **{fila_activa['Orden de trabajo']}** · "
-                    f"Recurso: **{fila_activa['Recurso']}** · "
-                    f"Tramo: **{fila_activa['tramo_red_tipo']}** · "
-                    f"Distancia ({fila_activa['sentido_optimo']}): **{fila_activa['dist_nap_m']} m**"
+                aros_cliente, casas_cliente = construir_casitas_geom(
+                    df_capa_ref[["cliente_lat", "cliente_lon", "alerta_distancia"]]
                 )
+
+                capa_puntitos = pdk.Layer(
+                    "ScatterplotLayer",
+                    data=puntos_mapa,
+                    get_position="pos",
+                    get_fill_color="color",
+                    get_radius=2.2,
+                    radius_min_pixels=2,
+                    radius_max_pixels=4,
+                    pickable=False,
+                )
+
+                capa_aro_cliente = pdk.Layer(
+                    "PathLayer",
+                    data=aros_cliente,
+                    get_path="path",
+                    get_color=[0, 46, 138, 245],
+                    width_min_pixels=2,
+                    pickable=False,
+                )
+
+                capa_casitas = pdk.Layer(
+                    "PolygonLayer",
+                    data=casas_cliente,
+                    get_polygon="polygon",
+                    get_fill_color=[0, 46, 138, 245],
+                    stroked=False,
+                    pickable=False,
+                )
+
+                capa_naps = pdk.Layer(
+                    "ScatterplotLayer",
+                    data=df_capa_ref,
+                    get_position=["nap_lon", "nap_lat"],
+                    get_fill_color=[255, 138, 61, 245],
+                    get_radius=12,
+                    radius_min_pixels=5,
+                    radius_max_pixels=9,
+                    stroked=True,
+                    get_line_color=[255, 255, 255, 255],
+                    line_width_min_pixels=1,
+                    pickable=True,
+                )
+
+                if fila_activa is not None:
+                    lat_centro = (float(fila_activa["cliente_lat"]) + float(fila_activa["nap_lat"])) / 2.0
+                    lon_centro = (float(fila_activa["cliente_lon"]) + float(fila_activa["nap_lon"])) / 2.0
+                    zoom_actual = 17.2
+                    st.caption(
+                        f"Acercado a OT **{fila_activa['Orden de trabajo']}** · "
+                        f"Recurso: **{fila_activa['Recurso']}** · "
+                        f"Tramo: **{fila_activa['tramo_red_tipo']}** · "
+                        f"Distancia ({fila_activa['sentido_optimo']}): **{fila_activa['dist_nap_m']} m**"
+                    )
+                else:
+                    lats = pd.concat([df_capa_ref["cliente_lat"], df_capa_ref["nap_lat"]])
+                    lons = pd.concat([df_capa_ref["cliente_lon"], df_capa_ref["nap_lon"]])
+                    lat_centro = float(lats.mean())
+                    lon_centro = float(lons.mean())
+                    zoom_actual = 14.0 if len(df_capa_ref) > 1 else 16.8
+                    st.caption(
+                        f"Mostrando {len(df_filtrado_mapa)} orden(es) · Tramo: **{tramo_mapa_sel}**."
+                    )
+
+                view_state = pdk.ViewState(
+                    latitude=lat_centro,
+                    longitude=lon_centro,
+                    zoom=zoom_actual,
+                    pitch=0,
+                )
+
+                deck = pdk.Deck(
+                    map_style="https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
+                    initial_view_state=view_state,
+                    layers=[capa_puntitos, capa_naps, capa_aro_cliente, capa_casitas],
+                    tooltip={
+                        "html": (
+                            "<b>OT:</b> {Orden de trabajo}<br/>"
+                            "<b>Recurso:</b> {Recurso}<br/>"
+                            "<b>Tramo de red:</b> {tramo_red_tipo}<br/>"
+                            "<b>Distrito:</b> {Distrito} ({Bucket})<br/>"
+                            "<b>Estado:</b> {Estado de actividad}<br/>"
+                            "<b>Distancia recorrido:</b> {dist_nap_m} m"
+                        ),
+                        "style": {"backgroundColor": "#002E8A", "color": "white", "fontSize": "12px"},
+                    },
+                )
+                st.pydeck_chart(deck, width="stretch", height=480, key="mapa_gpon_principal")
+                st.caption("Casa: Cliente | Punto naranja: CTO | Recorrido con alerta: verde · Dentro: azul.")
             else:
-                lats = pd.concat([df_capa_ref["cliente_lat"], df_capa_ref["nap_lat"]])
-                lons = pd.concat([df_capa_ref["cliente_lon"], df_capa_ref["nap_lon"]])
-                lat_centro = float(lats.mean())
-                lon_centro = float(lons.mean())
-                zoom_actual = 14.0 if len(df_capa_ref) > 1 else 16.8
-                st.caption(f"Mostrando {len(df_filtrado_mapa)} orden(es) coincidente(s) en la tabla.")
-
-            view_state = pdk.ViewState(
-                latitude=lat_centro,
-                longitude=lon_centro,
-                zoom=zoom_actual,
-                pitch=0,
-            )
-
-            deck = pdk.Deck(
-                map_style="https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
-                initial_view_state=view_state,
-                layers=[capa_puntitos, capa_naps, capa_aro_cliente, capa_casitas],
-                tooltip={
-                    "html": (
-                        "<b>OT:</b> {Orden de trabajo}<br/>"
-                        "<b>Recurso:</b> {Recurso}<br/>"
-                        "<b>Tramo de red:</b> {tramo_red_tipo}<br/>"
-                        "<b>Distrito:</b> {Distrito} ({Bucket})<br/>"
-                        "<b>Estado:</b> {Estado de actividad}<br/>"
-                        "<b>Distancia recorrido:</b> {dist_nap_m} m"
-                    ),
-                    "style": {"backgroundColor": "#002E8A", "color": "white", "fontSize": "12px"},
-                },
-            )
-            st.pydeck_chart(deck, width="stretch", height=480, key="mapa_gpon_principal")
-            estado_vial = f"Calles resueltas: {ok_calles}/{total_tramos}" if chk_tramo_calles else "Modo línea recta"
-            st.caption(
-                f"Casa: Cliente (azul) | Punto: CTO (naranja claro) | Alerta: naranja claro · Dentro: azul Entel · {estado_vial}."
-            )
+                st.info(f"No hay órdenes en el tramo **{tramo_mapa_sel}** con los filtros actuales.")
     else:
         st.info("Sin puntos para mostrar en el mapa.")
