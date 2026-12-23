@@ -738,6 +738,11 @@ with st.sidebar:
     zonas_mtime = ZONAS_FILE.stat().st_mtime if ZONAS_FILE.exists() else 0.0
     df_listas = cargar_datos(LIMPIO_FILE, limpio_stats.st_mtime, ZONAS_FILE, zonas_mtime)
     df_listas["partner"] = df_listas["Recurso"].apply(extraer_partner)
+    partner_fijo = str(st.secrets.get("PARTNER_FIJO", "")).strip().upper()
+    if partner_fijo in {"BMP", "HOME"}:
+        df_listas = df_listas[df_listas["partner"] == partner_fijo].copy()
+
+
 
     # Asociación por nombre completo de Recurso, sin eliminar órdenes sin coincidencia.
     df_listas["Supervisor"] = "Sin supervisor"
@@ -786,8 +791,11 @@ with st.sidebar:
 
     st.divider()
 
-    partners = sorted(df_listas["partner"].unique())
-    sel_partner = _filtro_popover("Partner", partners, "partner")
+    if partner_fijo in {"BMP", "HOME"}:
+        sel_partner = [partner_fijo]
+    else:
+        partners = sorted(df_listas["partner"].unique())
+        sel_partner = _filtro_popover("Partner", partners, "partner")
 
     estados = sorted(df_listas["Estado de actividad"].dropna().astype(str).unique())
     estados_por_defecto = [
