@@ -738,7 +738,7 @@ with st.sidebar:
     zonas_mtime = ZONAS_FILE.stat().st_mtime if ZONAS_FILE.exists() else 0.0
     df_listas = cargar_datos(LIMPIO_FILE, limpio_stats.st_mtime, ZONAS_FILE, zonas_mtime)
     df_listas["partner"] = df_listas["Recurso"].apply(extraer_partner)
-    partner_fijo = str(st.secrets.get("PARTNER_FIJO", "")).strip().upper()
+    partner_fijo = str(globals().get("PARTNER_FIJO", "")).strip().upper()
     if partner_fijo in {"BMP", "HOME"}:
         df_listas = df_listas[df_listas["partner"] == partner_fijo].copy()
 
