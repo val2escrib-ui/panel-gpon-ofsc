@@ -14,6 +14,8 @@ import requests
 import streamlit as st
 from datetime import datetime
 from zoneinfo import ZoneInfo
+import truststore
+truststore.inject_into_ssl()
 
 st.set_page_config(
     page_title="Panel de control de distancia CTO – Cliente",
@@ -495,6 +497,10 @@ def calcular_recorridos_rapido(
     tolerancia_m: float = 15.0,
 ) -> tuple[list[float], list[bool], list[bool], list[str], dict, int, int]:
     cache_disco = cargar_cache_disco()
+    # Conservar también los resultados fallidos durante la sesión/base actual.
+    # Así un clic, filtro o rerun de Streamlit no vuelve a consultar el mismo par.
+    resultados_sesion = st.session_state.setdefault("osrm_resultados_sesion", {})
+    cache_disco.update(resultados_sesion)
     pendientes: list[tuple[str, float, float, float, float]] = []
     claves_fila: list[str] = []
     claves_pendientes: set[str] = set()
@@ -523,8 +529,8 @@ def calcular_recorridos_rapido(
 
         for completados, (k, nla, nlo, cla, clo) in enumerate(pendientes, start=1):
             _, res = _resolver_par_bidireccional(k, nla, nlo, cla, clo, ambos_sentidos)
+            resultados_sesion[k] = cache_disco[k] = res
             if res.get("ok"):
-                cache_disco[k] = res
                 hubo_cambios = True
                 fallos_consecutivos = 0
             else:
@@ -535,11 +541,19 @@ def calcular_recorridos_rapido(
             )
             if fallos_consecutivos >= OSRM_MAX_FALLOS:
                 print("OSRM: se detuvieron las consultas tras varios fallos consecutivos.", flush=True)
+                # No insistir con las rutas que quedaron pendientes en este lote
+                # durante la misma sesión/base. Se podrán reintentar manualmente.
+                for clave_restante, *_ in pendientes[completados:]:
+                    resultados_sesion[clave_restante] = cache_disco[clave_restante] = {
+                        "ok": False, "dist": None, "sentido": "Recta", "coords": [],
+                        "motivo": "Servicio OSRM no disponible",
+                    }
                 break
 
         barra.empty()
         if hubo_cambios:
-            guardar_cache_disco(cache_disco)
+            # Persistir solo las rutas válidas; los fallos se recuerdan en sesión.
+            guardar_cache_disco({k: v for k, v in cache_disco.items() if v.get("ok")})
 
     distancias: list[float] = []
     es_calle_lista: list[bool] = []
@@ -566,7 +580,7 @@ def calcular_recorridos_rapido(
         else:
             distancias.append(recta_m)
             es_calle_lista.append(False)
-            sentidos_lista.append("Recta (sin ruta OSRM)" if usar_calles else "Recta")
+            sentidos_lista.append("Recta estimada" if usar_calles else "Recta")
 
     return distancias, es_calle_lista, mismo_lugar_lista, sentidos_lista, cache_disco, ok_calles, len(df_coords)
 
@@ -735,6 +749,12 @@ with st.sidebar:
         st.session_state["filtros_guardados_v3"] = {}
         st.session_state["solo_alertas_v3"] = False
 
+    # Reiniciar los intentos fallidos solo al cambiar la base o el servidor.
+    version_rutas = (version_base, OSRM_ROUTE_URL)
+    if st.session_state.get("osrm_version_rutas") != version_rutas:
+        st.session_state["osrm_version_rutas"] = version_rutas
+        st.session_state["osrm_resultados_sesion"] = {}
+
     zonas_mtime = ZONAS_FILE.stat().st_mtime if ZONAS_FILE.exists() else 0.0
     df_listas = cargar_datos(LIMPIO_FILE, limpio_stats.st_mtime, ZONAS_FILE, zonas_mtime)
     df_listas["partner"] = df_listas["Recurso"].apply(extraer_partner)
@@ -832,8 +852,11 @@ with st.sidebar:
 
     st.divider()
 
-    if OSRM_CACHE_FILE.exists() and st.button("Limpiar caché local de rutas", use_container_width=True):
+    if (OSRM_CACHE_FILE.exists() or st.session_state.get("osrm_resultados_sesion")) and st.button(
+        "Limpiar caché local de rutas", use_container_width=True
+    ):
         OSRM_CACHE_FILE.unlink(missing_ok=True)
+        st.session_state["osrm_resultados_sesion"] = {}
         st.rerun()
 
 tramos_activos = sel_tramo_red if sel_tramo_red else []
@@ -865,17 +888,6 @@ if len(df_view):
     df_view["mismo_lugar"] = mismo_lugar_calc
     df_view["sentido_optimo"] = sentidos_calc
 
-    if chk_tramo_calles:
-        elegibles = int((~df_view["mismo_lugar"]).sum())
-        fallidas = int((~df_view["mismo_lugar"] & ~df_view["ruta_por_calle"]).sum())
-        if fallidas:
-            st.warning(
-                f"OSRM: {fallidas} de {elegibles} órdenes sin ruta por calles. "
-                "Se está usando la distancia recta como estimación; revisa los mensajes "
-                "de OSRM en la consola. Las rutas no calculadas se reintentarán "
-                "en la siguiente ejecución."
-            )
-
     if chk_tramo_lineal and not chk_tramo_calles:
         df_view["dist_nap_m"] = np.where(df_view["mismo_lugar"], 0.0, df_view["dist_recta_m"])
 else:
@@ -887,45 +899,6 @@ else:
 df_view["alerta_distancia"] = df_view["dist_nap_m"] > umbral_m
 if solo_alertas:
     df_view = df_view[df_view["alerta_distancia"]]
-
-puntos_ruta: list[dict] = []
-if len(df_view) and (chk_tramo_lineal or chk_tramo_calles):
-    if not cache_disco:
-        cache_disco = cargar_cache_disco()
-    for row in df_view.itertuples():
-        if row.mismo_lugar:
-            continue
-        color = [74, 247, 7, 255] if row.alerta_distancia else [0, 46, 138, 225]
-        if chk_tramo_lineal:
-            n_pasos = max(2, min(80, int(row.dist_recta_m // 6.0) + 1))
-            ts = np.linspace(0.0, 1.0, n_pasos)
-            muestra_lineal = [
-                [
-                    float(row.nap_lon + (row.cliente_lon - row.nap_lon) * t),
-                    float(row.nap_lat + (row.cliente_lat - row.nap_lat) * t),
-                ]
-                for t in ts
-            ]
-            for pos in muestra_lineal:
-                puntos_ruta.append({"pos": pos, "color": color})
-
-        if chk_tramo_calles:
-            clave = f"bi:{row.nap_lat:.5f},{row.nap_lon:.5f}->{row.cliente_lat:.5f},{row.cliente_lon:.5f}"
-            entry = cache_disco.get(clave)
-            if entry and entry.get("ok") and entry.get("coords"):
-                muestra_calle = muestrear_polyline_en_puntos(entry["coords"], paso_m=6.0)
-            else:
-                n_pasos = max(2, min(80, int(row.dist_recta_m // 6.0) + 1))
-                ts = np.linspace(0.0, 1.0, n_pasos)
-                muestra_calle = [
-                    [
-                        float(row.nap_lon + (row.cliente_lon - row.nap_lon) * t),
-                        float(row.nap_lat + (row.cliente_lat - row.nap_lat) * t),
-                    ]
-                    for t in ts
-                ]
-            for pos in muestra_calle:
-                puntos_ruta.append({"pos": pos, "color": color})
 
 total_ord = len(df_view)
 total_alertas = int(df_view["alerta_distancia"].sum()) if total_ord else 0
@@ -1356,20 +1329,12 @@ elif vista_sel == "Mapa Cliente vs CTO":
                         if chk_tramo_calles:
                             clave = f"bi:{row.nap_lat:.5f},{row.nap_lon:.5f}->{row.cliente_lat:.5f},{row.cliente_lon:.5f}"
                             entry = cache_mapa.get(clave)
+                            # No dibujar una recta simulando un recorrido por calles.
+                            # Las ubicaciones CTO y cliente se mantienen en sus capas.
                             if entry and entry.get("ok") and entry.get("coords"):
                                 muestra = muestrear_polyline_en_puntos(entry["coords"], paso_m=6.0)
-                            else:
-                                n_pasos = max(2, min(80, int(float(row.dist_recta_m) // 6.0) + 1))
-                                ts = np.linspace(0.0, 1.0, n_pasos)
-                                muestra = [
-                                    [
-                                        float(row.nap_lon + (row.cliente_lon - row.nap_lon) * t),
-                                        float(row.nap_lat + (row.cliente_lat - row.nap_lat) * t),
-                                    ]
-                                    for t in ts
-                                ]
-                            for pos in muestra:
-                                puntos_mapa.append({"pos": pos, "color": color})
+                                for pos in muestra:
+                                    puntos_mapa.append({"pos": pos, "color": color})
 
                 aros_cliente, casas_cliente = construir_casitas_geom(
                     df_capa_ref[["cliente_lat", "cliente_lon", "alerta_distancia"]]
@@ -1458,7 +1423,7 @@ elif vista_sel == "Mapa Cliente vs CTO":
                             "<b>Tramo de red:</b> {tramo_red_tipo}<br/>"
                             "<b>Distrito:</b> {Distrito} ({Bucket})<br/>"
                             "<b>Estado:</b> {Estado de actividad}<br/>"
-                            "<b>Distancia recorrido:</b> {dist_nap_m} m"
+                            "<b>Distancia ({sentido_optimo}):</b> {dist_nap_m} m"
                         ),
                         "style": {"backgroundColor": "#002E8A", "color": "white", "fontSize": "12px"},
                     },
