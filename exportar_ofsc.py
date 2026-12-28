@@ -129,9 +129,12 @@ def exportar_ofsc() -> None:
 
         with sync_playwright() as p:
             browser = p.chromium.launch(
-            headless=os.getenv("OFSC_HEADLESS", "false").lower() == "true"
+                headless=os.getenv("OFSC_HEADLESS", "false").lower() == "true"
             )
-            context = browser.new_context(accept_downloads=True)
+            context = browser.new_context(
+            accept_downloads=True,
+            timezone_id="America/Lima"
+            )
             page = context.new_page()
             page.set_default_timeout(25000)
 
