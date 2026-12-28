@@ -1,0 +1,13 @@
+name: Prueba CRON
+
+on:
+  schedule:
+    - cron: '2-57/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  prueba:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verificar ejecucion
+        run: TZ=America/Lima date
