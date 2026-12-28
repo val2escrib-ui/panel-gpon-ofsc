@@ -1,0 +1,5 @@
+on:
+  schedule:
+    - cron: '0 7,12,14 * * *'
+      timezone: 'America/Lima'
+  workflow_dispatch:
