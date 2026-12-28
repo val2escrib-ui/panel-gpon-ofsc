@@ -3,7 +3,7 @@ name: Actualizar OFSC
 
 on:
   schedule:
-    - cron: '0 12,17,19 * * *'
+    - cron: '5 12,17,19 * * *'
   workflow_dispatch:
 
 permissions:
