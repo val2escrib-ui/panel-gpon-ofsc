@@ -20,7 +20,7 @@ jobs:
       TZ: America/Lima
       OFSC_HEADLESS: "true"
       OFSC_ONEDRIVE_FILE: ${{ github.workspace }}/NAZCA_HOGAR_actual.xlsx
-      OFSC_BACKUP_DIR: ${{ runner.temp }}/historico
+      OFSC_BACKUP_DIR: ${{ github.workspace }}/historico
 
     steps:
       - name: Descargar repositorio
