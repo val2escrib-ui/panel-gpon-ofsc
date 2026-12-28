@@ -5,3 +5,5 @@ pydeck
 requests
 openpyxl
 truststore
+python-dotenv
+playwright
