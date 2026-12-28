@@ -1,5 +1,64 @@
+
+name: Actualizar OFSC
+
 on:
-  schedule:
-    - cron: '0 7,12,14 * * *'
-      timezone: 'America/Lima'
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: actualizar-ofsc
+  cancel-in-progress: false
+
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    env:
+      TZ: America/Lima
+      OFSC_HEADLESS: "true"
+      OFSC_ONEDRIVE_FILE: ${{ github.workspace }}/NAZCA_HOGAR_actual.xlsx
+      OFSC_BACKUP_DIR: ${{ runner.temp }}/historico
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Configurar Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Instalar librerias
+        run: pip install -r requirements.txt
+
+      - name: Instalar navegador Chromium
+        run: python -m playwright install --with-deps chromium
+
+      - name: Exportar OFSC
+        env:
+          OFSC_USER: ${{ secrets.OFSC_USER }}
+          OFSC_PASS: ${{ secrets.OFSC_PASS }}
+          OFSC_BUCKET: ${{ secrets.OFSC_BUCKET }}
+        run: python exportar_ofsc.py
+
+      - name: Limpiar base OFSC
+        run: |
+          rm -f OFSC_limpio_nap_cliente.xlsx
+          python limpiar_ofsc.py
+
+      - name: Validar Excel generado
+        run: |
+          python - <<'PY'
+          from openpyxl import load_workbook
+          wb = load_workbook("OFSC_limpio_nap_cliente.xlsx", read_only=True)
+          for hoja in ["listas_ruteo", "observados_nap_cli"]:
+              assert hoja in wb.sheetnames, f"Falta hoja: {hoja}"
+              print(f"{hoja}: {wb[hoja].max_row - 1} registros")
+          wb.close()
+          print("Validacion exitosa")
+          PY
