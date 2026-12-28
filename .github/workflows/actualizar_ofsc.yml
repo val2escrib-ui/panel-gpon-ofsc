@@ -2,10 +2,12 @@
 name: Actualizar OFSC
 
 on:
+  schedule:
+    - cron: '0 12,17,19 * * *'
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: actualizar-ofsc
@@ -13,6 +15,7 @@ concurrency:
 
 jobs:
   actualizar:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -26,7 +29,7 @@ jobs:
       - name: Descargar repositorio
         uses: actions/checkout@v6
         with:
-          persist-credentials: false
+          persist-credentials: true
 
       - name: Configurar Python
         uses: actions/setup-python@v6
@@ -62,3 +65,17 @@ jobs:
           wb.close()
           print("Validacion exitosa")
           PY
+
+      - name: Publicar base actualizada
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -- OFSC_limpio_nap_cliente.xlsx
+
+          if git diff --cached --quiet; then
+            echo "No existen cambios para publicar"
+          else
+            git commit -m "Actualizar base OFSC $(date '+%Y-%m-%d %H:%M:%S')"
+            git push origin HEAD:main
+          fi
